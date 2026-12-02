@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+)
+
+// storeFile is the name of the list of added devices in the plugin's data
+// directory. It holds no secrets (the WiZ API has no credentials).
+const storeFile = "devices.json"
+
+// deviceSpec is one added device.
+type deviceSpec struct {
+	MAC       string `json:"mac"`
+	IP        string `json:"ip"`
+	Name      string `json:"name"`
+	Module    string `json:"module,omitempty"`
+	Firmware  string `json:"firmware,omitempty"`
+	KelvinMin int    `json:"kelvin_min,omitempty"`
+	KelvinMax int    `json:"kelvin_max,omitempty"`
+	Power     bool   `json:"power,omitempty"` // a plug that reports its power
+	Plug      bool   `json:"plug,omitempty"`
+	Color     bool   `json:"color,omitempty"`
+	Tunable   bool   `json:"tunable,omitempty"`
+}
+
+func (d deviceSpec) feat() features {
+	return features{plug: d.Plug, color: d.Color, tunable: d.Tunable}
+}
+
+func (d deviceSpec) id() string { return "wiz-" + macID(d.MAC) }
+
+func (d deviceSpec) addr() netip.Addr {
+	a, _ := netip.ParseAddr(d.IP)
+	return a
+}
+
+type storedList struct {
+	Devices []deviceSpec `json:"devices"`
+}
+
+// store persists the added devices. A zero dir means no storage.
+type store struct{ dir string }
+
+func (s store) path() string { return filepath.Join(s.dir, storeFile) }
+
+// load reads the list. A missing file is an empty list. Records with an
+// invalid MAC or IP address and repeated MACs are skipped and reported in
+// skipped (as "#<n>: reason").
+func (s store) load() (specs []deviceSpec, skipped []string, err error) {
+	if s.dir == "" {
+		return nil, nil, nil
+	}
+	raw, err := os.ReadFile(s.path())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var l storedList
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, nil, fmt.Errorf("%s is not valid JSON: %w", storeFile, err)
+	}
+	seen := map[string]bool{}
+	for i, d := range l.Devices {
+		var rerr error
+		d.MAC = normalizeMAC(d.MAC)
+		if d.MAC == "" {
+			rerr = errors.New("invalid MAC address")
+		} else if _, err := parseIP(d.IP); err != nil {
+			rerr = errors.New("invalid IP address")
+		} else if seen[d.MAC] {
+			rerr = errors.New("MAC address repeated")
+		}
+		if rerr != nil {
+			skipped = append(skipped, fmt.Sprintf("#%d: %v", i+1, rerr))
+			continue
+		}
+		seen[d.MAC] = true
+		specs = append(specs, d)
+	}
+	return specs, skipped, nil
+}
+
+// save writes the list atomically (temporary file in the same directory,
+// synced, then renamed) with mode 0600.
+func (s store) save(specs []deviceSpec) error {
+	if s.dir == "" {
+		return errors.New("no data directory")
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(storedList{Devices: append([]deviceSpec{}, specs...)}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.dir, storeFile+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path())
+}
