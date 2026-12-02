@@ -1,0 +1,32 @@
+id: wiz
+name: {de: WiZ, en: WiZ}
+version: 0.1.0
+protocol: 1
+executable: plugin-wiz   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: wiz
+      title: {de: WiZ-Geräte, en: WiZ devices}
+      icon: "mdi:lightbulb-on-outline"
+      element: wiz-page
+      script: ui/wiz-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: WiZ-Lampen und -Steckdosen hinzufügen, en: Add WiZ lights and plugs}
+      icon: "mdi:lightbulb-on-outline"
+      element: wiz-add-page
+      script: ui/wiz-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: WiZ-Lampen und -Steckdosen hinzufügen, en: Add WiZ lights and plugs}
+    description: {de: Sucht WiZ-Lampen und -Steckdosen im Heimnetz und fügt sie mit einem Klick hinzu, en: Searches the home network for WiZ lights and plugs and adds them with one click}
+    icon: "mdi:lightbulb-on-outline"
+  actions:   # all admin-only: they search the network and add or remove devices
+    - {id: list, min: admin}
+    - {id: scan, min: admin}   # UDP broadcast into the own private networks
+    - {id: add, min: admin}
+    - {id: add_all, min: admin}
+    - {id: remove, min: admin}
